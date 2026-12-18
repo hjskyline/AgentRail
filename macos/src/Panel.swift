@@ -250,29 +250,61 @@ struct Dashboard:View {
     }
 }
 
-struct Root:View {
-    @ObservedObject var model:Model
-    var body:some View {
+private struct CollapsedRail: View {
+    @ObservedObject var model: Model
+
+    private var context: ContextWindow? {
+        model.error ? nil : model.stats.context
+    }
+
+    private var hint: String {
+        var result = model.t("展开子 Agent 面板")
+        result += " · " + model.t("进行中") + " " + String(model.stats.count)
+        if let window = context {
+            result += "\n" + model.t("主对话上下文")
+            result += " · " + model.language.remaining(window.percentLeft)
+        }
+        return result
+    }
+
+    private var contextColor: Color {
+        let ratio = context?.fraction ?? 0
+        if ratio >= 0.9 { return .red }
+        if ratio >= 0.75 { return .orange }
+        return accent
+    }
+
+    var body: some View {
+        Button(action: model.toggle) {
+            VStack(spacing: 6) {
+                Image(systemName: "sidebar.right").font(.system(size: 15))
+                Text(String(model.stats.count))
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                if let window = context, window.valid {
+                    Text(window.percentLeft)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .foregroundStyle(contextColor)
+                }
+            }
+            .foregroundStyle(accent)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(card)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(hint)
+    }
+}
+
+struct Root: View {
+    @ObservedObject var model: Model
+    var body: some View {
         Group {
             if model.collapsed {
-                let context = model.error ? nil : model.stats.context
-                Button {model.toggle()} label:{
-                    VStack(spacing:6){
-                        Image(systemName:"sidebar.right").font(.system(size:15))
-                        Text("\(model.stats.count)").font(.system(size:13,weight:.bold,design:.rounded))
-                        if let context, context.valid {
-                            Text(context.percentLeft)
-                                .font(.system(size:11,weight:.semibold,design:.rounded))
-                                .lineLimit(1).minimumScaleFactor(0.8)
-                                .foregroundStyle(context.fraction >= 0.90 ? Color.red :
-                                    (context.fraction >= 0.75 ? Color.orange : accent))
-                        }
-                    }.foregroundStyle(accent).frame(maxWidth:.infinity,maxHeight:.infinity)
-                        .background(card).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(model.t("展开子 Agent 面板")+" · "+model.t("进行中")+" \(model.stats.count)" +
-                    (context.map { "\n"+model.t("主对话上下文")+" · "+model.language.remaining($0.percentLeft) } ?? ""))
-            } else { Dashboard(model:model) }
-        }.clipShape(RoundedRectangle(cornerRadius:17))
-         .overlay(RoundedRectangle(cornerRadius:17).strokeBorder(Color.primary.opacity(0.12),lineWidth:1))
+                CollapsedRail(model: model)
+            } else {
+                Dashboard(model: model)
+            }
+        }.clipShape(RoundedRectangle(cornerRadius: 17))
+         .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
     }
 }
