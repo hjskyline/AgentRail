@@ -2,12 +2,27 @@ import Foundation
 import AppKit
 import SwiftUI
 
+struct ContextWindow: Decodable, Equatable {
+    let used, limit: Int
+    var valid: Bool { used >= 0 && limit > 0 }
+    var remaining: Int { valid ? max(0, limit - used) : 0 }
+    var fraction: Double { valid ? min(1, Double(used) / Double(limit)) : 0 }
+    var percentLeft: String {
+        guard valid else { return "—" }
+        let value = Double(remaining) * 100 / Double(limit)
+        if remaining > 0 && value < 1 { return "<1%" }
+        if used > 0 && value > 99 { return ">99%" }
+        return "\(Int(value.rounded()))%"
+    }
+}
+
 struct Agent: Identifiable, Decodable, Equatable {
     let id, name, task, path, status, activity: String
     let depth: Int
     let started, elapsed: Double
     let ended: Double?
     let tokens: Int?
+    let context: ContextWindow?
     var active: Bool { status == "running" || status == "waiting" }
     var label: String {
         ["running":"运行中","waiting":"等待中","done":"已完成","stopped":"已停止","failed":"失败"][status] ?? "未知"
@@ -30,12 +45,13 @@ struct Stats: Decodable, Equatable {
     let id, title, mode: String
     let agents: [Agent]
     let choices: [Choice]
+    let context: ContextWindow?
     var count: Int { agents.filter(\.active).count }
     var usage: Int? {
         let n = agents.compactMap(\.tokens)
         return n.isEmpty && !agents.isEmpty ? nil : n.reduce(0,+)
     }
-    static let empty = Stats(id:"",title:"正在连接 Codex…", mode:"live", agents:[],choices:[])
+    static let empty = Stats(id:"",title:"正在连接 Codex…", mode:"live", agents:[],choices:[],context:nil)
 }
 
 func compact(_ value: Int?) -> String {

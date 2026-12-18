@@ -11,6 +11,7 @@ import tempfile
 import time
 import tkinter as tk
 from tkinter import simpledialog
+from typing import NamedTuple
 
 import win32dock
 
@@ -72,6 +73,39 @@ def compact(value):
     return str(value)
 
 
+class ContextMeter(NamedTuple):
+    usage: str
+    remaining: int
+    percent_left: str
+    filled: float
+    color: str
+
+
+def context_meter(context):
+    """Use only the latest context estimate, never cumulative agent usage."""
+    if not isinstance(context, dict):
+        return None
+    used, limit = context.get("used"), context.get("limit")
+    if type(used) is not int or type(limit) is not int or used < 0 or limit <= 0:
+        return None
+    remaining = max(0, limit - used)
+    filled = min(used, limit) / limit
+    percent = (200 * remaining + limit) // (2 * limit)
+    label = f"{percent}%"
+    if 0 < remaining * 100 < limit:
+        label = "<1%"
+    if 0 < used * 100 < limit:
+        label = ">99%"
+    color = "#ba2234" if filled >= .90 else "#9a5800" if filled >= .75 else ACCENT
+
+    def short(n):
+        if n >= 1_000_000:
+            return f"{n / 1_000_000:.1f}M"
+        return f"{n / 1000:.1f}K" if n >= 1000 else str(n)
+
+    return ContextMeter(f"{short(used)} / {short(limit)}", remaining, label, filled, color)
+
+
 def duration(seconds):
     hours, rem = divmod(max(0, int(seconds)), 3600)
     return (f"{hours}:" if hours else "") + f"{rem // 60:02d}:{rem % 60:02d}"
@@ -89,13 +123,13 @@ def position(rect, work, scale, collapsed, desired):
     """All returned coordinates are physical pixels, including negative origins."""
     left, top, right, bottom = work
     x0, y0, x1, y1 = rect or work
-    width = min(right - left, round((46 if collapsed else 340) * scale))
+    width = min(right - left, round((60 if collapsed else 340) * scale))
     gap = round(8 * scale)
     outside = x1 + width + 2 * gap <= right
     x = x1 + gap if outside else min(right, x1) - width - gap
     y = max(top, y0) + (gap if outside else round(54 * scale))
-    room = max(round(306 * scale), min(bottom, y1) - y - (gap if outside else 80 * scale))
-    height = int(min(bottom - top, room, (64 if collapsed else desired) * scale))
+    room = max(round(370 * scale), min(bottom, y1) - y - (gap if outside else 80 * scale))
+    height = int(min(bottom - top, room, (84 if collapsed else desired) * scale))
     return width, height, max(left, x), max(top, min(y, bottom - height))
 
 
@@ -231,6 +265,27 @@ class Panel:
         if bounds and bounds[3] > self.canvas.winfo_height():
             self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
+    def show_context(self, parent, context, *, main=False, expanded=False):
+        meter = context_meter(context)
+        row = self.frame(parent, fill="x")
+        heading = self.t("Main context", "主对话上下文") if main else self.t("Context", "上下文")
+        if meter is None:
+            self.text(row, heading, 12, MUTED, side="left")
+            self.text(row, self.t("No data", "暂无数据"), 12, MUTED, side="right")
+            return
+        left = self.t(f"{meter.percent_left} left", f"剩余 {meter.percent_left}")
+        self.text(row, left, 12, meter.color, True, side="right")
+        self.text(row, heading, 12, TEXT if main else MUTED, main, side="left")
+        self.text(row, "  " + meter.usage, 12, MUTED, side="left")
+        bar = self.frame(parent, LINE, fill="x", pady=(self.px(4), 0))
+        bar.configure(height=self.px(5 if main else 4))
+        if meter.filled:
+            tk.Frame(bar, bg=meter.color).place(relheight=1, relwidth=meter.filled)
+        if main or expanded:
+            detail = self.t(f"Est. {meter.remaining:,} tokens left",
+                            f"预计剩余 {meter.remaining:,} tokens")
+            self.text(parent, detail, 11, MUTED, fill="x", pady=(self.px(3), 0))
+
     def card(self, agent):
         key = agent["id"]
         opened = self.open_id == key
@@ -253,6 +308,8 @@ class Panel:
         if active(agent) and agent.get("activity"):
             self.text(content, self.t("Latest · ", "最近活动 · ") + self.local(agent["activity"]),
                       12, MUTED, fill="x", pady=(self.px(5), 0))
+        meter = self.frame(content, fill="x", pady=(self.px(8), 0))
+        self.show_context(meter, agent.get("context"), expanded=opened)
 
         def expand(event):
             self.open_id = None if opened else key
@@ -286,8 +343,14 @@ class Panel:
         agents = self.data.get("agents", [])
         running = sum(map(active, agents))
         if self.collapsed:
-            self.button(self.shell, f"AR\n{running}", self.collapse, True, fill="both", expand=True)
-            self.desired = 64
+            context = context_meter(self.data.get("context"))
+            caption = f"AR\n{running}"
+            if context:
+                caption += f"\n{context.percent_left}"
+            control = self.button(self.shell, caption, self.collapse, True, fill="both", expand=True)
+            if context:
+                control.configure(fg=context.color)
+            self.desired = 84
             return
 
         top = self.frame(self.shell, fill="x", padx=self.px(14), pady=self.px(10))
@@ -311,6 +374,8 @@ class Panel:
                              fill="x", padx=self.px(14))
         picker.configure(anchor="w", bg=WHITE)
 
+        main = self.frame(self.shell, fill="x", padx=self.px(17), pady=(self.px(11), 0))
+        self.show_context(main, self.data.get("context"), main=True)
         metrics = self.frame(self.shell, fill="x", padx=self.px(17), pady=self.px(10))
         usage = [a["tokens"] for a in agents if a.get("tokens") is not None]
         total = compact(sum(usage))
@@ -346,9 +411,9 @@ class Panel:
             else:
                 message = self.t("Delegated tasks will appear here.", "分派任务后，子 Agent 会自动显示在这里。")
             self.text(self.shell, message, 13, MUTED, wrap=260, expand=True)
-            self.desired = 330
+            self.desired = 380
             return
-        self.desired = min(740, 232 + 120 * len(shown) + (110 if self.open_id else 0))
+        self.desired = min(810, 286 + 154 * len(shown) + (130 if self.open_id else 0))
         area = self.frame(self.shell, fill="both", expand=True, padx=(self.px(13), self.px(4)))
         bar = tk.Scrollbar(area, orient="vertical", width=self.px(10))
         bar.pack(side="right", fill="y")
@@ -418,24 +483,44 @@ class Panel:
 
 def self_test(panel):
     """Smoke-test actual Tk widgets and Win32 binding without reading local chats."""
+    def labels(widget):
+        if isinstance(widget, tk.Label):
+            yield widget.cget("text")
+        for child in widget.winfo_children():
+            yield from labels(child)
+
     win32dock.locate()
     assert position((-1300, 20, -500, 950), (-1920, 0, 0, 1080), 1, False, 500)[2] < 0
     assert duration(3723) == "1:02:03" and compact(2300) == "2.30K"
     panel.root.geometry("340x580+10+10")
     panel.root.deiconify()
     panel.root.update()
-    panel.data = {"id": "demo", "title": "Preview", "mode": "live", "agents": [
+    panel.data = {"id": "demo", "title": "Preview", "mode": "live",
+                  "context": {"used": 23000, "limit": 100000}}
+    agents = [
         dict(id=str(i), name="Sample", task="Review", depth=1 + int(i > 0), status=status, elapsed=30,
+             context={"used": 9500, "limit": 10000} if i == 0 else None,
              tokens=23, started=1700000000, activity="搜索网页") for i, status in enumerate(STATUS)
-    ]}
+    ]
     for panel.zh in (True, False):
+        panel.data["agents"] = []
+        panel.apply_filter(False)
+        assert panel.t("77% left", "剩余 77%") in set(labels(panel.shell))
+        panel.data["agents"] = agents
+        panel.open_id = None
+        panel.draw()
+        cards = set(labels(panel.rows))
+        assert panel.t("5% left", "剩余 5%") in cards
+        assert panel.t("No data", "暂无数据") in cards
         panel.open_id = "0"
         panel.apply_filter(False)
         panel.root.update()
+        assert panel.t("Est. 500 tokens left", "预计剩余 500 tokens") in set(labels(panel.rows))
         assert len(panel.rows.winfo_children()) == len(STATUS)
         panel.apply_filter(True)
         assert len(panel.rows.winfo_children()) == 2
         panel.collapse()
+        assert panel.shell.winfo_children()[0].cget("text").endswith("77%")
         panel.collapse()
     panel.root.destroy()
 

@@ -23,10 +23,10 @@ func locate(_ rect:CGRect, small:Bool, desired:CGFloat)->CGRect {
         return x.width*x.height < y.width*y.height
     }?.visibleFrame ?? rect
     let frame=screen.intersection(rect)
-    let width:CGFloat=small ? 38 : 308
+    let width:CGFloat=small ? 46 : 308
     let outside=screen.maxX-rect.maxX>=width+12
     let top:CGFloat=small ? 72 : (outside ? 0 : 53)
-    let height:CGFloat=small ? 60 : min(desired, max(310,frame.height-top-(outside ? 0 : 92)))
+    let height:CGFloat=small ? 82 : min(desired, max(310,frame.height-top-(outside ? 0 : 92)))
     let right=outside ? rect.maxX+8:frame.maxX-width-8
     let y=max(screen.minY+2,frame.maxY-top-height)
     return CGRect(x:max(screen.minX,right),y:y,width:width,height:height).integral
@@ -44,7 +44,9 @@ final class App:NSObject,NSApplicationDelegate {
     func applicationDidFinishLaunching(_ note:Notification){
         NSApp.setActivationPolicy(.accessory)
         signal(SIGPIPE, SIG_IGN)
-        panel=Rail(contentRect:CGRect(x:0,y:0,width:308,height:670),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        model.collapsed=CommandLine.arguments.contains("--collapsed")
+        let initial=CGRect(x:0,y:0,width:model.collapsed ? 46:308,height:model.collapsed ? 82:770)
+        panel=Rail(contentRect:initial,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         panel.isOpaque=false; panel.backgroundColor = .clear
         panel.hasShadow=true; panel.hidesOnDeactivate=false
         panel.isFloatingPanel=true; panel.level = .floating
@@ -141,7 +143,7 @@ final class App:NSObject,NSApplicationDelegate {
         let visible=always || target?.isActive==true || panel.isKeyWindow && NSWorkspace.shared.frontmostApplication?.bundleIdentifier==Bundle.main.bundleIdentifier
         if visible,let rect=target.flatMap({bounds($0.processIdentifier)}) ?? (always ? NSScreen.main?.visibleFrame:nil) {
             let count=model.stats.agents.count
-            let height:CGFloat = model.error || count==0 ? 380 : min(750, CGFloat(266 + 121*min(count,5) + (model.expanded==nil ? 0:144)))
+            let height:CGFloat = model.error || count==0 ? 410 : min(790, CGFloat(287 + 163*min(count,5) + (model.expanded==nil ? 0:144)))
             let frame=locate(rect,small:model.collapsed,desired:height)
             if panel.frame != frame {panel.setFrame(frame,display:true)}
             if !panel.isVisible {panel.orderFrontRegardless()}

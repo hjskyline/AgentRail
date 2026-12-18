@@ -1,4 +1,4 @@
-"""Run with python3 -B work/test_telemetry.py (synthetic records only)."""
+"""Run with python3 -B tests/test_telemetry.py (synthetic records only)."""
 import json
 import os
 from pathlib import Path
@@ -105,6 +105,85 @@ class TestSnapshot(unittest.TestCase):
         self.db.commit()
         a,b = telemetry.snapshot()['agents']
         self.assertEqual((a['status'],b['status']),('stopped','unknown'))
+
+    def test_contexts_are_per_thread_with_projection_and_inherited_prefix(self):
+        self.history()
+        self.save_rollout('A', [sample(720, 1000)])
+        self.save_rollout('B', [
+            {'type': 'session_meta', 'payload': {'subagent_history_start_ordinal': 2}},
+            sample(720, 1000)])
+        self.save_rollout('C', [sample(130, 400)])
+        root = telemetry.snapshot('A')
+        self.assertEqual(root['context'], {'used': 720, 'limit': 1000})
+        self.assertIsNone(root['agents'][0]['context'])
+        self.assertEqual(root['agents'][1]['context'], {'used': 130, 'limit': 400})
+        other = sample(40, 500)
+        other['payload']['thread_id'] = 'A'
+        self.append(self.log, sample(28, 250), other)
+        new = telemetry.snapshot('A')['agents'][0]
+        self.assertEqual(new['context'], {'used': 28, 'limit': 250})
+        self.assertEqual((new['tokens'], new['status']), (2000, 'running'))
+
+    def test_context_without_children_and_compaction(self):
+        self.db.execute("DELETE FROM thread_spawn_edges")
+        self.db.commit()
+        path = self.save_rollout('A', [sample(990, 1000)])
+        self.assertEqual(telemetry.snapshot()['agents'], [])
+        self.append(path, {'type': 'event_msg', 'payload': {
+            'type': 'token_count', 'info': None, 'rate_limits': {'plan_type': 'test'}}})
+        self.assertEqual(telemetry.snapshot()['context']['used'], 990)
+        self.append(path, {'type': 'compacted', 'payload': {}})
+        self.assertIsNone(telemetry.snapshot()['context'])
+        self.append(path, sample(55, 2000))
+        self.assertEqual(telemetry.snapshot()['context'], {'used': 55, 'limit': 2000})
+        self.append(path, {'type': 'event_msg', 'payload': {'type': 'context_compacted'}})
+        self.assertIsNone(telemetry.snapshot()['context'])
+
+    def test_context_missing_limit_malformed_and_partial_lines(self):
+        path = self.save_rollout('A', [sample(400, 0), sample(18, None)])
+        self.assertIsNone(telemetry.snapshot()['context'])
+        for used, limit in [(-4, 30), (True, 120), (10, '200'), (1, 1 << 64), (None, 30)]:
+            self.assertIsNone(telemetry._context(sample(used, limit)['payload']['info']))
+        self.append(path, sample(0, 500))
+        with path.open('ab') as stream:
+            stream.write(b'broken\n'+json.dumps(sample(47, 500)).encode())
+        self.assertEqual(telemetry.snapshot()['context'], {'used': 0, 'limit': 500})
+        with path.open('ab') as stream:
+            stream.write(b'\n')
+        self.assertEqual(telemetry.snapshot()['context'], {'used': 47, 'limit': 500})
+        self.append(path, {'type': 'response_item', 'payload': {'text': 'x' * 600000}})
+        self.assertEqual(telemetry.snapshot()['context']['used'], 47)
+        self.append(path, sample(48, 500))
+        self.assertEqual(telemetry.snapshot()['context']['used'], 48)
+        path.write_bytes(b'')
+        self.assertIsNone(telemetry.snapshot()['context'])
+
+    def test_reject_outside_rollout_and_mismatched_name(self):
+        for path in [self.home / 'outside-A.jsonl', self.logs / 'rollout-Q.jsonl']:
+            self.append(path, sample(1, 8))
+            self.db.execute("UPDATE threads SET rollout_path=? WHERE id='A'", (str(path),))
+            self.db.commit()
+            self.assertIsNone(telemetry.snapshot()['context'])
+
+    def save_rollout(self, key, events):
+        path = self.logs / ('rollout-' + key + '.jsonl')
+        self.append(path, *events)
+        self.db.execute("UPDATE threads SET rollout_path=? WHERE id=?", (str(path), key))
+        self.db.commit()
+        return path
+
+    @staticmethod
+    def append(path, *events):
+        with path.open('a', encoding='utf-8') as stream:
+            for record in events:
+                stream.write(json.dumps(record)+'\n')
+
+
+def sample(used, limit):
+    return {'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {
+        'last_token_usage': {'total_tokens': used, 'cached_input_tokens': 20},
+        'total_token_usage': {'total_tokens': 999999},
+        'model_context_window': limit}}}
 
 
 if __name__ == '__main__':

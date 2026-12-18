@@ -5,6 +5,66 @@ let accent = Color(nsColor:.systemIndigo)
 let card = Color(nsColor:.controlBackgroundColor)
 let faint = Color.primary.opacity(0.06)
 
+struct ContextMeter: View {
+    let language: Language
+    let window: ContextWindow?
+    var main = false
+    @Environment(\.colorScheme) private var scheme
+
+    private var title: String { language.text(main ? "主对话上下文" : "上下文") }
+    private var context: ContextWindow? { window?.valid == true ? window : nil }
+    private var hint: String {
+        context.map(language.contextDetails) ?? language.text("暂无数据")
+    }
+    private var tint: Color {
+        switch context?.fraction ?? 0 {
+        case 0.9...:
+            return scheme == .dark ? Color(red: 1, green: 0.49, blue: 0.48) :
+                Color(red: 0.78, green: 0.13, blue: 0.20)
+        case 0.75...:
+            return scheme == .dark ? .orange : Color(red: 0.63, green: 0.35, blue: 0.01)
+        default:
+            return scheme == .dark ? Color(red: 0.62, green: 0.63, blue: 1) : accent
+        }
+    }
+    private func short(_ count: Int) -> String {
+        for (scale, unit) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] where count >= scale {
+            let n = Double(count) / Double(scale)
+            return String(format: "%.1f", n).replacingOccurrences(of: ".0", with: "") + unit
+        }
+        return String(count)
+    }
+    var body: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 6) {
+                Text(title).fontWeight(main ? .medium : .regular)
+                if let context {
+                    Text("\(short(context.used)) / \(short(context.limit))")
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Text(language.remaining(context.percentLeft))
+                        .fontWeight(.semibold).foregroundStyle(tint)
+                } else {
+                    Spacer(minLength: 0)
+                    Text(language.text("暂无数据")).foregroundStyle(.secondary)
+                }
+            }.font(.system(size: main ? 12 : 11)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.8)
+            if let context {
+                GeometryReader { proxy in
+                    Capsule().fill(Color.primary.opacity(0.1))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(tint)
+                                .frame(width: proxy.size.width * context.fraction)
+                        }
+                }.frame(height: main ? 6 : 4)
+            }
+        }.contentShape(Rectangle()).help(hint)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title).accessibilityValue(hint)
+    }
+}
+
 struct IconButton:View {
     var symbol:String
     var hint:String
@@ -35,7 +95,7 @@ struct AgentRow:View {
                 model.editing=nil
                 model.expanded=open ? nil : a.id
             } label:{
-                VStack(alignment:.leading,spacing:9){
+                VStack(alignment:.leading,spacing:8){
                     HStack(spacing:7) {
                         if a.depth>1 { Image(systemName:"arrow.turn.down.right").foregroundStyle(.secondary) }
                         Text(a.name == "未命名任务" ? model.t(a.name) : a.name).font(.system(size:14,weight:.semibold)).lineLimit(1)
@@ -59,6 +119,7 @@ struct AgentRow:View {
                     if a.active && a.activity != "执行中" {
                         Text(model.t("最近活动")+" · "+model.t(a.activity)).font(.system(size:11)).foregroundStyle(.secondary)
                     }
+                    ContextMeter(language:model.language,window:a.context)
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
             if open {
@@ -143,17 +204,24 @@ struct Dashboard:View {
         }.padding(.horizontal,32).frame(maxWidth:.infinity,maxHeight:.infinity)
     }
     var body:some View {
+        GeometryReader { proxy in
+            content(short: proxy.size.height < 460)
+        }
+    }
+    func content(short: Bool) -> some View {
         VStack(spacing:0){
-            VStack(spacing:13) {
+            VStack(spacing:short ? 7:11) {
                 header
                 picker
+                ContextMeter(language:model.language,window:model.error ? nil : s.context,main:true)
+                    .padding(.horizontal,3)
                 HStack(spacing:6){
                     metric(model.t("子 Agent"),String(s.agents.count))
                     metric(model.t("运行 / 等待"),String(s.count),s.count>0 ? .blue:.primary)
                     metric(model.t("总 Tokens"),compact(s.usage)+(s.agents.contains{$0.tokens==nil} && s.usage != nil ? "+":""))
                         .help(model.t("子 Agent 累计用量，含缓存输入，不含主对话。+ 表示部分尚未上报。"))
-                }.padding(.horizontal,3).padding(.vertical,4)
-            }.padding(16)
+                }.padding(.horizontal,3)
+            }.padding(.horizontal,16).padding(.vertical,short ? 8:14)
             Divider()
             HStack{
                 Text(model.t("任务")).font(.system(size:12,weight:.semibold))
@@ -162,7 +230,7 @@ struct Dashboard:View {
                     Text(model.t("全部")).tag(false)
                     Text(model.t("进行中")).tag(true)
                 }.pickerStyle(.segmented).controlSize(.small).labelsHidden().frame(width:122)
-            }.padding(.horizontal,16).padding(.vertical,12)
+            }.padding(.horizontal,16).padding(.vertical,short ? 5:10)
             if current.isEmpty || model.error { empty }
             else {
                 ScrollView {
@@ -177,8 +245,8 @@ struct Dashboard:View {
                 Text(model.error ? model.t("重新连接中") : (s.mode=="pin" ? model.t("已固定对话"):(s.mode=="live" ? model.t("跟随 Codex"):model.t("最近活跃对话"))))
                 Spacer()
                 Text(model.t("本地只读 · 1 秒刷新"))
-            }.font(.system(size:11)).foregroundStyle(.secondary).padding(.horizontal,16).frame(height:35)
-        }.background(Color(nsColor:.windowBackgroundColor))
+            }.font(.system(size:11)).foregroundStyle(.secondary).padding(.horizontal,16).frame(height:short ? 26:35)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(nsColor:.windowBackgroundColor))
     }
 }
 
@@ -187,13 +255,22 @@ struct Root:View {
     var body:some View {
         Group {
             if model.collapsed {
+                let context = model.error ? nil : model.stats.context
                 Button {model.toggle()} label:{
                     VStack(spacing:6){
                         Image(systemName:"sidebar.right").font(.system(size:15))
                         Text("\(model.stats.count)").font(.system(size:13,weight:.bold,design:.rounded))
+                        if let context, context.valid {
+                            Text(context.percentLeft)
+                                .font(.system(size:11,weight:.semibold,design:.rounded))
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                                .foregroundStyle(context.fraction >= 0.90 ? Color.red :
+                                    (context.fraction >= 0.75 ? Color.orange : accent))
+                        }
                     }.foregroundStyle(accent).frame(maxWidth:.infinity,maxHeight:.infinity)
                         .background(card).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(model.t("展开子 Agent 面板")+" · "+model.t("进行中")+" \(model.stats.count)")
+                }.buttonStyle(.plain).help(model.t("展开子 Agent 面板")+" · "+model.t("进行中")+" \(model.stats.count)" +
+                    (context.map { "\n"+model.t("主对话上下文")+" · "+model.language.remaining($0.percentLeft) } ?? ""))
             } else { Dashboard(model:model) }
         }.clipShape(RoundedRectangle(cornerRadius:17))
          .overlay(RoundedRectangle(cornerRadius:17).strokeBorder(Color.primary.opacity(0.12),lineWidth:1))

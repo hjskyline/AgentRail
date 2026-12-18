@@ -22,6 +22,14 @@ The macOS build is ad-hoc signed and not notarized. The Windows build is unsigne
 3. Pin a chat with the pin button or choose a recent one from the title menu. Select **Follow Codex** to resume tracking. Collapse the panel if it overlaps your chat, or leave space to the right of the window.
 4. Switch languages or quit from the macOS menu bar icon or the Windows **···** menu.
 
+## How much context is left?
+
+The main context meter sits below the chat title even when no agents are running. Each card shows its own window. The collapsed panel keeps the main chat’s remaining percentage visible.
+
+- **The bar shows usage. The number on the right shows space left.** The bar turns amber at 75% used and red at 90%. For example, 132K used out of 258.4K leaves about 49%.
+- Hover over the meter on macOS for exact counts. Windows shows the remaining main chat tokens directly. Expand a card for its remaining count.
+- Each estimate uses that thread’s latest `last_token_usage.total_tokens` and `model_context_window`. This uses the full reported window, so percentages may differ from clients that subtract a system reserve. Usage can drop after compaction. Missing measurements show as unavailable. Context space is independent of five-hour and weekly account quotas.
+
 ## Reading the numbers
 
 The visible panel polls about once a second. Totals sum the subagents, including cached inputs, and exclude the main thread. They do not measure billing or quota. Missing usage is shown as a dash. Time sums active turns and excludes idle gaps when the turn history is available. A finished agent may receive more work.

@@ -96,10 +96,24 @@ def _turn_info(history, thread_id, now):
                 elapsed=elapsed, activity=activity)
 
 
+def _context(info):
+    """The latest model call measures occupancy. Never add cached or lifetime tokens."""
+    if not isinstance(info, dict):
+        return None
+    usage = info.get('last_token_usage')
+    limit = info.get('model_context_window')
+    used = usage.get('total_tokens') if isinstance(usage, dict) else None
+    # Keep values safe for native integer decoding. Missing data is not an empty window.
+    if (type(used) is int and 0 <= used < 2**53 and
+            type(limit) is int and 0 < limit < 2**53):
+        return dict(used=used, limit=limit)
+    return None
+
+
 class _Tail:
-    """For legacy threads without turn projections. Cache counters, not log lines."""
+    """Per-file counters and latest context only. No log lines or account data cached."""
     def __init__(self):
-        self.identity = None
+        self.identity = self.context = self.mtime = None
         self.offset = self.ordinal = self.skip = 0
         self.status = 'unknown'
         self.started = self.ended = self.tokens = None
@@ -112,7 +126,8 @@ class _Tail:
         if ordinal < self.skip:
             return
         # Exclude all response items: they can include prompts, arguments and tool output.
-        if not any(kind in line[:160] for kind in (b'session_meta', b'event_msg', b'token_usage_record')):
+        prefix = line[:256]
+        if not any(kind in prefix for kind in (b'session_meta', b'event_msg', b'token_usage_record', b'compacted')):
             return
         try:
             record = json.loads(line)
@@ -121,12 +136,23 @@ class _Tail:
                 self.skip = int(p.get('subagent_history_start_ordinal') or 0)
             if p.get('thread_id', thread_id) != thread_id:
                 return
+            if record['type'] == 'compacted':
+                self.context = None
+                return
             if record['type'] == 'token_usage_record' and p.get('thread_id') == thread_id:
                 self.tokens = int(p['thread_token_usage']['total_tokens'])
             if record['type'] != 'event_msg':
                 return
-            t = datetime.datetime.fromisoformat(record['timestamp'].replace('Z', '+00:00')).timestamp()
             kind = p.get('type')
+            if kind == 'token_count':
+                # Some events update only the account rate limits.
+                if p.get('info') is not None:
+                    self.context = _context(p['info'])
+                return
+            if kind == 'context_compacted':
+                self.context = None
+                return
+            t = datetime.datetime.fromisoformat(record['timestamp'].replace('Z', '+00:00')).timestamp()
             if kind == 'task_started':
                 self.started = t
                 self.status, self.ended, self.activity = 'running', None, ''
@@ -146,27 +172,42 @@ class _Tail:
         with path.open('rb') as f:
             stat = os.fstat(f.fileno())
             identity = (stat.st_dev, stat.st_ino)
-            if identity != self.identity or stat.st_size < self.offset:
+            if (identity != self.identity or stat.st_size < self.offset or
+                    (stat.st_size == self.offset and self.mtime != stat.st_mtime_ns)):
                 self.__init__()
                 self.identity = identity
+            self.mtime = stat.st_mtime_ns
             f.seek(self.offset)
             while f.tell() < stat.st_size:
-                line = f.readline()
+                # Tool output and attachments can be very large. Keep one bounded
+                # chunk in memory, and count every skipped record for fork offsets.
+                line = f.readline(256 * 1024)
+                metadata = b'"session_meta"' in line[:256]
+                oversized = False
+                while not line.endswith(b'\n') and f.tell() < stat.st_size:
+                    oversized = True
+                    line = f.readline(256 * 1024)
                 if not line.endswith(b'\n'):
                     break  # writer has not finished this record
-                self.feed(line, thread_id)
+                if oversized:
+                    self.ordinal += 1
+                    if metadata and self.ordinal == 1:
+                        # Cannot safely attribute inherited events without metadata.
+                        self.skip = 2**63
+                else:
+                    self.feed(line, thread_id)
                 self.offset = f.tell()
         return dict(status=self.status, ended=self.ended, updated=self.updated,
                     elapsed=self.elapsed + (max(0, now-self.started) if self.started else 0),
-                    activity=self.activity, tokens=self.tokens)
+                    activity=self.activity, tokens=self.tokens, context=self.context)
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=1024)
 def _tail(path, thread_id):
     return _Tail()
 
 
-def _fallback(row, now):
+def _rollout(row, now):
     try:
         path = Path(row['rollout_path']).resolve()
         home = _home()
@@ -175,7 +216,7 @@ def _fallback(row, now):
             return _tail(path, row['id']).read(path, row['id'], now)
     except (OSError, TypeError, ValueError, RuntimeError):
         pass
-    return dict(status='unknown', ended=None, updated=0, elapsed=0, activity='')
+    return dict(status='unknown', ended=None, updated=0, elapsed=0, activity='', context=None)
 
 
 def _agent(row, history, parent, depth, now):
@@ -186,8 +227,9 @@ def _agent(row, history, parent, depth, now):
             info = _turn_info(history, thread_id, now)
         except sqlite3.OperationalError:
             pass
+    rollout = _rollout(row, now)
     if not info:
-        info = _fallback(row, now)
+        info = rollout
     # A spawn edge can remain 'open' for a completed agent awaiting another assignment.
     # The last turn, not the lifetime of that edge, defines the displayed status.
     start = row['created_at_ms']/1000
@@ -205,7 +247,7 @@ def _agent(row, history, parent, depth, now):
     task = path.rsplit('/', 1)[-1] or _text(row['agent_role']) or '未命名任务'
     name = _text(row['agent_nickname']) or task
     return dict(id=thread_id, name=name, task=task, path=path, parent_id=parent,
-                depth=depth, status=status, started=start, ended=end, updated=updated,
+                context=rollout['context'], depth=depth, status=status, started=start, ended=end, updated=updated,
                 elapsed=round(elapsed, 3), tokens=info.get('tokens') or row['tokens_used'] or None,
                 activity=_FINAL.get(status) or info['activity'] or '执行中')
 
@@ -216,9 +258,9 @@ def snapshot(thread_id=None):
         if not thread_id:
             recent = _recent(db, 1)
             thread_id = recent[0]['id'] if recent else None
-        root = db.execute(f'SELECT id,{_LABEL} FROM threads WHERE id=?', (thread_id,)).fetchone()
+        root = db.execute(f'SELECT id,rollout_path,{_LABEL} FROM threads WHERE id=?', (thread_id,)).fetchone()
         if not root:
-            return dict(id='', title='暂无本地对话', agents=[])
+            return dict(id='', title='暂无本地对话', agents=[], context=None)
         agents, seen = [], {thread_id}
         now = time.time()
         stack = [(thread_id, 0, None)]
@@ -235,4 +277,4 @@ def snapshot(thread_id=None):
                      FROM thread_spawn_edges e JOIN threads t ON t.id=e.child_thread_id
                      WHERE e.parent_thread_id=? ORDER BY t.created_at_ms DESC,t.id DESC""", (parent,))
             stack.extend((parent, depth+1, child) for child in children)
-        return dict(id=root['id'], title=_title(root), agents=agents)
+        return dict(id=root['id'], title=_title(root), agents=agents, context=_rollout(root, now)['context'])

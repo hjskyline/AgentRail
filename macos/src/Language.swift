@@ -48,6 +48,11 @@ enum Language: String, CaseIterable {
         "等待打开本地对话": "Open a local chat",
         "此对话暂无本地记录": "No local records for this chat",
         "等待上报": "Usage pending",
+        "主对话上下文": "Main context",
+        "上下文": "Context",
+        "暂无数据": "Unavailable",
+        "按最近一次调用估算，进度条表示已用比例。":
+            "Estimated from the latest call. The bar shows the share used.",
         "最近活动": "Latest",
         "编辑本地任务备注": "Edit local task note",
         "输入备注，留空可清除": "Note (blank to clear)",
@@ -89,6 +94,17 @@ enum Language: String, CaseIterable {
 
     func text(_ key: String) -> String {
         chinese ? key : Self.english[key] ?? key
+    }
+
+    func remaining(_ percent: String) -> String {
+        chinese ? "剩余 \(percent)" : "\(percent) left"
+    }
+
+    func contextDetails(_ window: ContextWindow) -> String {
+        let count = "\(window.used.formatted()) / \(window.limit.formatted())"
+        let left = window.remaining.formatted()
+        let numbers = chinese ? "已用 \(count) · 剩余 \(left) tokens" : "\(count) used · \(left) tokens left"
+        return numbers + "\n" + text("按最近一次调用估算，进度条表示已用比例。")
     }
 }
 
