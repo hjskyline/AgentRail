@@ -1,0 +1,25 @@
+name: Bug report · 问题反馈
+description: Report a reproducible problem · 提交可复现的问题
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Use synthetic data only. For vulnerabilities see SECURITY.md. 仅用模拟数据，安全问题请按 SECURITY.md 私密报告。"
+  - type: input
+    id: versions
+    attributes:
+      label: OS, AgentRail and Codex versions · 系统和应用版本
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce · 复现步骤
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior · 预期与实际结果
+    validations:
+      required: true

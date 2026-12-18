@@ -1,0 +1,8 @@
+{
+  "id":"demo","mode":"live","title":"Release checklist · v1.0","choices":[],
+  "agents":[
+    {"id":"demo-a","name":"Ada","task":"review_api","path":"/root/review_api","status":"running","activity":"终端命令","depth":1,"tokens":12840,"elapsed":72,"started":1700000100},
+    {"id":"demo-b","name":"Lin","task":"test_sidebar","path":"/root/test_sidebar","status":"running","activity":"编辑文件","depth":1,"tokens":7354,"elapsed":49,"started":1700000123},
+    {"id":"demo-c","name":"Noor","task":"verify_docs","path":"/root/verify_docs","status":"done","activity":"已完成","depth":1,"tokens":4621,"elapsed":32,"started":1700000100,"ended":1700000132}
+  ]
+}
