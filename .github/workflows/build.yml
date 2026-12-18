@@ -1,0 +1,72 @@
+name: Build & test
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python -B -m unittest discover -s tests -v
+      - run: python windows/agentrail.py --self-test
+      - run: python -m pip install -r windows/requirements.txt
+      - run: ./windows/build.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AgentRail-Windows-x64
+          path: dist/AgentRail-Windows-x64.zip
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: /usr/bin/python3 -B -m unittest discover -s tests -v
+      - run: bash macos/build.sh
+      - run: |
+          codesign --verify --deep --strict dist/AgentRail.app
+          cp LICENSE README.md README.zh-CN.md THIRD_PARTY.md dist/
+          ditto -c -k --sequesterRsrc dist AgentRail-macOS-arm64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AgentRail-macOS-arm64
+          path: AgentRail-macOS-arm64.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: AgentRail-*
+          merge-multiple: true
+      - name: Checksum and draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum AgentRail-macOS-arm64.zip AgentRail-Windows-x64.zip > SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "AgentRail $TAG" --generate-notes \
+            AgentRail-macOS-arm64.zip AgentRail-Windows-x64.zip SHA256SUMS
